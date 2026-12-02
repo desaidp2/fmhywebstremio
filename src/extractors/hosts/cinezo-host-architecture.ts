@@ -48,15 +48,16 @@ export class CinezoPlayerHostArchitecture implements CinezoHostArchitecture {
       const expectedTitle = media.title.toLocaleLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
       const actualTitle = (media.type === 'movie' ? payload.title : payload.series)?.toLocaleLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
       if (actualTitle !== expectedTitle || payload.type !== (media.type === 'movie' ? 'Movie' : 'Episode') || (media.type === 'movie' && media.year !== undefined && payload.year !== media.year) || (media.type === 'episode' && (payload.season !== media.season || payload.episode !== media.episode))) return { type: 'failure', failure: { code: 'RESULT_MAPPING_FAILED', message: 'Cinezo playback response does not match the requested media', stage: 'stage:extraction', sourceId, extractorId: 'cinezo-player', targetHost: response.finalUrl.hostname, observedAt: new Date(), diagnostic: { sensitivity: 'privileged', bodyCaptured: false, parserPath: 'playback-identity' } } };
-      const value = (payload.direct_playable ? payload.stream.original : undefined) || payload.stream.hls || payload.stream.remux || payload.stream.original;
-      if (!value) return { type: 'empty', reason: 'no-streams' };
+      const preferred = (payload.direct_playable ? [payload.stream.original, payload.stream.hls, payload.stream.remux] : [payload.stream.hls, payload.stream.remux, payload.stream.original]).filter((value): value is string => Boolean(value));
+      const values = [...new Set(preferred)];
+      if (!values.length) return { type: 'empty', reason: 'no-streams' };
       const subtitles = (payload.subtitles ?? []).flatMap((track) => {
         const url = track.url ?? track.file;
         return url ? [{ url: new URL(url, response.finalUrl), ...(track.label && { label: track.label }), ...(track.language && { language: track.language }), ...(track.format && { format: track.format }) }] : [];
       });
-      const resolution = payload.quality?.resolution?.match(/^(\d+)x(\d+)$/);
+      const resolution = payload.quality?.resolution?.match(/^(\\d+)x(\\d+)$/);
       const audioLanguages = (payload.audio ?? []).flatMap(track => track.language ? [track.language] : []);
-      return { type: 'streams', streams: [{ url: new URL(value), protocol: value === payload.stream.hls ? 'hls' : 'http', delivery: 'relayed', headers: { ...browserHeaders, referer: new URL('/', page.finalUrl).href }, ...(resolution && { declaredResolution: { width: Number(resolution[1]), height: Number(resolution[2]) } }), ...(audioLanguages.length && { audioLanguages }), ...(subtitles.length && { subtitles }), sourceId, sourceExtractor, hostExtractor: 'cinezo-player', label: 'Jennifer', discoveredAt: new Date() }] };
+      return { type: 'streams', streams: values.map((value, index) => ({ url: new URL(value), protocol: value === payload.stream.hls || /\\.m3u8(?:$|\\?)/i.test(value) ? 'hls' as const : /\\.mpd(?:$|\\?)/i.test(value) ? 'dash' as const : 'http' as const, delivery: 'relayed' as const, headers: { ...browserHeaders, referer: new URL('/', page.finalUrl).href }, ...(resolution && { declaredResolution: { width: Number(resolution[1]), height: Number(resolution[2]) } }), ...(audioLanguages.length && { audioLanguages }), ...(subtitles.length && { subtitles }), sourceId, sourceExtractor, hostExtractor: 'cinezo-player', label: `Jennifer (${value === payload.stream.original ? 'Original' : value === payload.stream.hls ? 'HLS' : 'Remux'}${index === 0 ? ' · preferred' : ''})`, discoveredAt: new Date() })) };
     }
     return { type: 'failure', failure: { code: 'PAGE_STRUCTURE_CHANGED', message: 'Cinezo player no longer declares its native playback endpoint', stage: 'stage:extraction', sourceId, extractorId: 'cinezo-player', targetHost: page.finalUrl.hostname, observedAt: new Date(), diagnostic: { sensitivity: 'privileged', bodyCaptured: false, parserPath: 'player-client' } } };
   }
